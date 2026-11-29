@@ -1,0 +1,3 @@
+{$DAYTRACK_DOMAIN:daytrack.duckdns.org}
+
+reverse_proxy daytrack:4173

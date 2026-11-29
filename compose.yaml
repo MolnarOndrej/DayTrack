@@ -1,5 +1,14 @@
 services:
   daytrack:
     build: .
+  caddy:
+    image: caddy:2.11.9
+    volumes:
+      - "./Caddyfile:/etc/caddy/Caddyfile:ro"
+      - caddy_data:/data
     ports:
-      - "${DAYTRACK_BIND:-127.0.0.1:4174}:4173"
+      - "80:80"
+      - "443:443"
+
+volumes:
+  caddy_data:
