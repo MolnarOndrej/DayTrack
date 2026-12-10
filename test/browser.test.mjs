@@ -363,6 +363,78 @@ test('activities can be managed, logged, edited, deleted and reloaded on a phone
   assert.deepEqual(finalState.activities, ['Stretch']);
 });
 
+test('deleting two middle logs leaves a level gap in the timeline after reload', async (t) => {
+  const page = await openDayTrack(t, () => {
+    if (!localStorage.getItem('daytrack.timeline.v1')) {
+      localStorage.setItem('daytrack.timeline.v1', JSON.stringify({
+        activities: [{ id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] }],
+        days: {},
+      }));
+    }
+  });
+  await page.setReducedMotion('reduce');
+  await settle(page);
+
+  const positions = await page.evaluate(async () => {
+    const find = (selector) => document.querySelector(selector);
+    const days = [...document.querySelectorAll('.day')];
+    const today = days.indexOf(find('[aria-current="date"]'));
+    const loggedDays = days.slice(today - 6, today);
+    const y = (day) => parseFloat(day.style.translate.split(' ')[1]);
+    const heights = () => loggedDays.map(y);
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    async function until(done) {
+      for (let tries = 0; !done(); tries++) {
+        if (tries === 90) throw new Error('The log did not update');
+        await frame();
+      }
+    }
+
+    for (const day of loggedDays) {
+      day.click();
+      find('.inline-editor input').value = 20;
+      find('.inline-editor [type="submit"]').click();
+      await until(() => day.hasAttribute('data-work'));
+    }
+    const before = heights();
+    for (const day of loggedDays.slice(2, 4)) {
+      day.click();
+      find('.log-row').click();
+      find('dialog .log-delete').click();
+      await until(() => !day.hasAttribute('data-work'));
+    }
+    return { before, after: heights(), baseline: y(days[today]) };
+  });
+
+  assert.ok(positions.before.every((height) => height < positions.baseline));
+  const expected = [...positions.before];
+  expected[2] = expected[3] = positions.baseline;
+  assert.deepEqual(positions.after, expected);
+
+  await page.reload();
+  await settle(page);
+  const reloaded = await page.evaluate(() => {
+    const days = [...document.querySelectorAll('.day')];
+    const today = days.indexOf(document.querySelector('[aria-current="date"]'));
+    const loggedDays = days.slice(today - 6, today);
+    const coordinates = loggedDays.map((day) => day.style.translate.split(' ').map(parseFloat));
+    const [left, right] = coordinates.slice(2, 4);
+    const x = Math.round((left[0] + right[0]) / 2);
+    const y = Math.round(parseFloat(days[today].style.translate.split(' ')[1]));
+    const context = document.querySelector('#graph').getContext('2d');
+    const pixels = context.getImageData(x - 1, y - 1, 3, 3).data;
+    const lineAlpha = Math.max(...pixels.filter((_, index) => index % 4 === 3));
+    const values = loggedDays.map((day) => {
+      day.click();
+      return document.querySelector('.log-value')?.textContent ?? null;
+    });
+    return { heights: coordinates.map(([, height]) => height), lineAlpha, values };
+  });
+  assert.deepEqual(reloaded.heights, expected);
+  assert.ok(reloaded.lineAlpha > 90, 'The curve should run along the baseline between the empty days');
+  assert.deepEqual(reloaded.values, ['20 min', '20 min', null, null, '20 min', '20 min']);
+});
+
 test('an empty day offers Add activity directly and opens logging with the new activity selected', async (t) => {
   const page = await openDayTrack(t);
   await page.setViewport(320, 640);
