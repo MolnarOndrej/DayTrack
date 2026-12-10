@@ -954,7 +954,7 @@ test('ambient effects pause out of focus and resume from the same frame', async 
   assert.notEqual(frames.resumed.accent, frames.moving.accent);
 });
 
-test('sound downloads gate startup, then cached clips animate with audible playback', async (t) => {
+test('one sound gates startup and animates with playback while the rest download', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects, () => {
     const activity = { id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] };
     const date = new Date();
@@ -977,10 +977,16 @@ test('sound downloads gate startup, then cached clips animate with audible playb
     window.audioTime = 1;
     window.playedSounds = [];
     window.fetch = async (path, options) => {
-      if (path === '/submitsounds.json') window.manifestRequests++;
+      if (path === '/submitsounds.json') {
+        window.manifestRequests++;
+        const response = await fetchAsset(path, options);
+        const paths = await response.json();
+        const first = 'submitsounds/2.mp3';
+        return Response.json([first, ...paths.filter((sound) => sound !== first)]);
+      }
       if (holdDownloads && path.startsWith('/submitsounds/')) {
         window.clipRequests.push(path);
-        await new Promise((resolve) => window.clipReady.set(path, resolve));
+        if (!window.releaseAllClips) await new Promise((resolve) => window.clipReady.set(path, resolve));
       }
       return fetchAsset(path, options);
     };
@@ -1054,10 +1060,9 @@ test('sound downloads gate startup, then cached clips animate with audible playb
       return Math.max(...pixels.filter((_, index) => index % 4 === 3));
     }
 
-    async function save(day, amount, path) {
+    async function save(day, amount) {
       day.click();
-      const paths = window.clipRequests;
-      Math.random = () => (paths.indexOf(path) + .5) / paths.length;
+      Math.random = () => .95;
       find('.inline-editor input').value = amount;
       find('.inline-editor [type="submit"]').click();
       await until(() => logRow(), 'Save did not finish');
@@ -1071,30 +1076,24 @@ test('sound downloads gate startup, then cached clips animate with audible playb
       await frame();
     }
 
-    await until(() => window.clipReady.size === 16, 'Clips were not requested on page load');
+    const clip = '/submitsounds/2.mp3';
+    await until(() => window.clipReady.has(clip), 'The first clip was not requested on page load');
     await frame();
     const loading = find('#sound-loading');
-    const progress = find('#sound-progress');
-    const progressLabel = find('#sound-progress-label');
     const todayButton = find('[aria-current="date"]');
     todayButton.focus();
     const initial = {
-      visible: loading.checkVisibility(), label: progressLabel.textContent, value: progress.value,
-      max: progress.max, timelineInert: find('main').inert, toolbarInert: find('.toolbar').inert,
+      visible: loading.checkVisibility(), requests: [...window.clipRequests],
+      timelineInert: find('main').inert, toolbarInert: find('.toolbar').inert,
       dayFocused: document.activeElement === todayButton,
     };
     const startupAudioContexts = window.audioContexts;
-    const clip = '/submitsounds/2.mp3';
     window.clipReady.get(clip)();
-    await until(() => progress.value === 1, 'The first completed download was not counted');
-    const partial = { visible: loading.checkVisibility(), label: progressLabel.textContent };
-    for (const [path, finish] of window.clipReady) {
-      if (path !== clip) finish();
-    }
     await until(() => loading.hidden, 'The loading screen did not close');
+    await until(() => window.clipRequests.length > 1, 'The remaining clips did not start in the background');
     todayButton.focus();
     const ready = {
-      progress: progress.value, dayFocused: document.activeElement === todayButton,
+      requests: window.clipRequests.length, dayFocused: document.activeElement === todayButton,
       toolbarInert: find('.toolbar').inert, warning: find('#sound-loading-warning').checkVisibility(),
     };
 
@@ -1105,7 +1104,7 @@ test('sound downloads gate startup, then cached clips animate with audible playb
     const trailing = dates.slice(today - 6, today + 1);
     const positions = () => trailing.map((day) => day.getBoundingClientRect().top);
     const baseline = positions();
-    const firstSave = await save(first, 20, clip);
+    const firstSave = await save(first, 20);
     await until(() => window.decodedClips === 1, 'First clip did not decode');
     const beforeResume = window.playedSounds.length;
     window.finishAudioResume();
@@ -1126,7 +1125,7 @@ test('sound downloads gate startup, then cached clips animate with audible playb
     await frame();
     const firstSettled = first.getBoundingClientRect().top;
 
-    const secondSave = await save(second, 30, clip);
+    const secondSave = await save(second, 30);
     await until(() => window.playedSounds.length === 2, 'Cached clip did not play again');
     window.audioTime += 1.5;
     await frame();
@@ -1137,20 +1136,24 @@ test('sound downloads gate startup, then cached clips animate with audible playb
     await remove();
     window.advanceDayTrack(440);
     await frame();
+    const requestsAfterSaves = window.clipRequests.length;
+    window.releaseAllClips = true;
+    for (const finish of window.clipReady.values()) finish();
+    await until(() => window.clipRequests.length === 16, 'The background queue did not reach all the clips');
     return {
-      initial, partial, ready, baseline, startupAudioContexts, firstSave, beforeResume, beforeOutput, beforeRing,
+      initial, ready, baseline, startupAudioContexts, firstSave, beforeResume, beforeOutput, beforeRing,
       early, heldTop, firstSettled, secondSave, secondRing, afterDeleteRing,
       afterDelete: positions(), requests: window.clipRequests, manifestRequests: window.manifestRequests,
-      played: window.playedSounds,
+      requestsAfterSaves, played: window.playedSounds,
     };
   });
 
   assert.deepEqual(result.initial, {
-    visible: true, label: '0 of 16 sounds downloaded', value: 0, max: 16,
+    visible: true, requests: ['/submitsounds/2.mp3'],
     timelineInert: true, toolbarInert: true, dayFocused: false,
   });
-  assert.deepEqual(result.partial, { visible: true, label: '1 of 16 sounds downloaded' });
-  assert.deepEqual(result.ready, { progress: 16, dayFocused: true, toolbarInert: false, warning: false });
+  assert.deepEqual(result.ready, { requests: 4, dayFocused: true, toolbarInert: false, warning: false });
+  assert.equal(result.requestsAfterSaves, result.ready.requests);
   assert.equal(result.firstSave, 'Walking\n20 min');
   assert.equal(result.secondSave, 'Walking\n30 min');
   assert.equal(result.startupAudioContexts, 0);
@@ -1189,24 +1192,57 @@ test('sound downloads gate startup, then cached clips animate with audible playb
   assert.deepEqual(reloaded.trailing, result.afterDelete);
 });
 
-test('a failed sound download releases the loading screen and leaves the timeline usable', async (t) => {
+test('a stalled starter clip releases the loading screen and logs can save while audio recovers', async (t) => {
   const page = await openDayTrack(t, () => {
+    localStorage.setItem('daytrack.timeline.v1', JSON.stringify({
+      activities: [{ id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] }],
+      days: {},
+    }));
     const fetchAsset = window.fetch;
-    window.fetch = (path, options) => path === '/submitsounds/2.mp3'
-      ? Promise.resolve(new Response(null, { status: 503 }))
-      : fetchAsset(path, options);
+    window.fetch = async (path, options) => {
+      if (path === '/submitsounds.json') return Response.json(['submitsounds/1.mp3', 'submitsounds/2.mp3']);
+      if (path === '/submitsounds/1.mp3') {
+        await new Promise((resolve) => { window.failStarter = resolve; });
+        return new Response(null, { status: 503 });
+      }
+      if (path === '/submitsounds/2.mp3') {
+        await new Promise((resolve) => { window.finishBackground = resolve; });
+      }
+      return fetchAsset(path, options);
+    };
   });
   await page.setViewport(390, 844);
   await settle(page);
-  const state = await page.evaluate(() => {
-    document.querySelector('[aria-current="date"]').click();
-    return {
-      loading: document.querySelector('#sound-loading').checkVisibility(),
-      drawer: document.querySelector('#day-drawer').checkVisibility(),
-      warning: document.querySelector('#sound-loading-warning').innerText,
+  const state = await page.evaluate(async () => {
+    const find = (selector) => document.querySelector(selector);
+    const today = find('[aria-current="date"]');
+    const warning = find('#sound-loading-warning');
+    async function until(done, message) {
+      for (let tries = 0; !done(); tries++) {
+        if (tries === 60) throw new Error(message);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    }
+
+    today.click();
+    const whileLoading = {
+      loading: find('#sound-loading').checkVisibility(),
+      drawer: find('#day-drawer').checkVisibility(),
+      warning: warning.innerText,
     };
+    find('.inline-editor input').value = 20;
+    find('.inline-editor [type="submit"]').click();
+    await until(() => today.hasAttribute('data-work'), 'The saved dot waited for a download');
+    const row = find('.log-row').innerText.trim();
+    window.failStarter();
+    window.finishBackground();
+    await until(() => warning.hidden, 'A ready clip did not clear the loading message');
+    return { whileLoading, row };
   });
-  assert.deepEqual(state, { loading: false, drawer: true, warning: 'Some save sounds couldn’t load.' });
+  assert.deepEqual(state, {
+    whileLoading: { loading: false, drawer: true, warning: 'Save sounds are loading in the background.' },
+    row: 'Walking\n20 min',
+  });
 });
 test('swiping reveals the glow continuing at the same speed beyond either end of its route', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects);

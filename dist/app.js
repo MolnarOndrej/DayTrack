@@ -1,7 +1,7 @@
 import { formatQuantity, maxAmount } from './measurements.js';
 import { logFor } from './journal-data.js';
 import { journalStore } from './journal-storage.js';
-import { playSubmitSound, preloadSubmitSounds, unlockSubmitAudio } from './submit-sound.js';
+import { playSubmitSound, preloadFirstSubmitSound, preloadSubmitSounds, unlockSubmitAudio } from './submit-sound.js';
 import { dateForIndex, fullLabel, keyForIndex, timelineScores, todayIndex } from './timeline-data.js';
 import { createTimeline } from './timeline.js';
 
@@ -444,21 +444,17 @@ byId('retry-journal').addEventListener('click', async () => {
 });
 
 async function loadSaveSounds() {
-  const progress = byId('sound-progress');
-  const label = byId('sound-progress-label');
-  const { downloaded, total } = await preloadSubmitSounds((complete, count) => {
-    progress.max = count;
-    progress.value = complete;
-    label.textContent = `${complete} of ${count} sounds downloaded`;
-  });
-  if (!downloaded || downloaded < total) {
-    const warning = byId('sound-loading-warning');
-    warning.textContent = downloaded ? 'Some save sounds couldn’t load.' : 'Save sounds couldn’t load.';
+  const ready = await preloadFirstSubmitSound();
+  const warning = byId('sound-loading-warning');
+  if (!ready) {
+    warning.textContent = 'Save sounds are loading in the background.';
     warning.hidden = false;
   }
   byId('sound-loading').hidden = true;
   manage.closest('header').inert = false;
   stage.closest('main').inert = false;
+  const available = await preloadSubmitSounds(() => { warning.hidden = true; });
+  if (!available) warning.textContent = 'Save sounds couldn’t load.';
 }
 
 journalStore.subscribe(refreshJournal);

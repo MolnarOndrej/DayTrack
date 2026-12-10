@@ -3,6 +3,8 @@ const fadeDuration = .75;
 const playbackGain = .25;
 const onsetLevel = .01;
 const resumeTimeoutMs = 1000;
+const startupWaitMs = 1500;
+const backgroundDownloads = 3;
 let audio;
 let sounds;
 const clips = new Map();
@@ -57,21 +59,38 @@ function loadClip(path) {
   return clips.get(path);
 }
 
-export async function preloadSubmitSounds(onProgress) {
-  let downloaded = 0;
-  let total = 0;
+export async function preloadFirstSubmitSound() {
+  let timeout;
   try {
-    const paths = await loadSounds();
-    total = paths.length;
-    if (total) onProgress(downloaded, total);
-    await Promise.allSettled(paths.map(async (path) => {
-      await loadClip(path);
-      onProgress(++downloaded, total);
-    }));
+    const first = loadSounds().then(([path]) => path && loadClip(path));
+    const deadline = new Promise((resolve) => { timeout = setTimeout(resolve, startupWaitMs); });
+    return Boolean(await Promise.race([first, deadline]));
   } catch {
-    // Saving can retry if the sound list is temporarily unavailable.
+    return false;
+  } finally {
+    clearTimeout(timeout);
   }
-  return { downloaded, total };
+}
+
+export async function preloadSubmitSounds(onReady) {
+  try {
+    const pending = (await loadSounds()).filter((path) => !readyClips.has(path));
+    if (readyClips.size) onReady();
+    async function download() {
+      for (let path = pending.shift(); path !== undefined; path = pending.shift()) {
+        try {
+          await loadClip(path);
+          onReady();
+        } catch {
+          // A failed clip leaves the remaining sounds available to download.
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(backgroundDownloads, pending.length) }, download));
+  } catch {
+    // Audio is optional when the sound list is unavailable.
+  }
+  return readyClips.size > 0;
 }
 
 function soundOffset(buffer) {
@@ -99,14 +118,11 @@ function outputTime(now) {
 }
 
 export async function playSubmitSound(audioReady, canPlay) {
-  if (!audio) return;
+  if (!audio || !readyClips.size || !canPlay()) return;
   try {
-    const paths = await loadSounds();
-    if (!paths.length || !canPlay()) return;
-    const ready = paths.filter((path) => readyClips.has(path));
-    const choices = ready.length ? ready : paths;
-    const path = choices[Math.floor(Math.random() * choices.length)];
-    const bytes = await loadClip(path);
+    const ready = [...readyClips];
+    const path = ready[Math.floor(Math.random() * ready.length)];
+    const bytes = await clips.get(path);
     if (!canPlay()) return;
     // Decoding detaches the input buffer. Keep the downloaded bytes for later saves.
     const buffer = await audio.decodeAudioData(bytes.slice(0));

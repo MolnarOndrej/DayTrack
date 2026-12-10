@@ -116,18 +116,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   accent-color: var(--accent);
 }
 
-.sound-loading-content p,
-.sound-loading-warning {
-  color: var(--muted);
-  font-size: .88rem;
-  line-height: 1.5;
-}
-
-.sound-loading-content p {
-  margin: 12px 0 0;
-  font-variant-numeric: tabular-nums;
-}
-
 .sound-loading-warning {
   position: absolute;
   z-index: 2;
@@ -135,6 +123,9 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   inset-inline-start: max(20px, env(safe-area-inset-left));
   max-inline-size: calc(100% - 155px);
   margin: 0;
+  color: var(--muted);
+  font-size: .88rem;
+  line-height: 1.5;
 }
 
 .toolbar {
