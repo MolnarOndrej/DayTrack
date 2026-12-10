@@ -1,7 +1,7 @@
 import { formatQuantity, maxAmount } from './measurements.js';
 import { logFor } from './journal-data.js';
 import { journalStore } from './journal-storage.js';
-import { playSubmitSound, unlockSubmitAudio } from './submit-sound.js';
+import { playSubmitSound, preloadSubmitSounds, unlockSubmitAudio } from './submit-sound.js';
 import { dateForIndex, fullLabel, keyForIndex, timelineScores, todayIndex } from './timeline-data.js';
 import { createTimeline } from './timeline.js';
 
@@ -14,6 +14,7 @@ const dialogContent = byId('dialog-content');
 const manage = byId('manage');
 const journalError = byId('journal-error');
 const announcement = byId('announcement');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 let journal;
 let selected = null;
@@ -141,11 +142,11 @@ dialog.addEventListener('close', () => {
   }
 });
 
-function setJournal(updated) {
+function setJournal(updated, updateTimeline = true) {
   journal = updated;
   manage.disabled = !journal;
   journalError.hidden = Boolean(journal);
-  timeline.setScores(timelineScores(journal));
+  if (updateTimeline) timeline.setScores(timelineScores(journal));
 }
 
 async function refreshJournal() {
@@ -159,17 +160,23 @@ async function refreshJournal() {
   renderDay();
 }
 
-async function persist(write, error, { pulse, canPlaySound, after } = {}) {
+async function showLogFeedback(index, updated, audioReady, syncFeedback) {
+  const playback = await playSubmitSound(audioReady, () => journal === updated);
+  if (syncFeedback && journal === updated) timeline.showSavedLog(index, timelineScores(updated), playback);
+}
+
+async function persist(write, error, { pulse, sound = false, after } = {}) {
   if (!journal || saving) return;
   saving = true;
   const originatingDialog = dialogVersion;
   error.hidden = true;
-  const audioReady = canPlaySound ? unlockSubmitAudio() : undefined;
+  const audioReady = sound ? unlockSubmitAudio() : undefined;
+  const syncFeedback = sound && !reducedMotion.matches;
   try {
     const updated = await write();
-    setJournal(updated);
-    if (pulse !== undefined) timeline.pulse(pulse);
-    if (canPlaySound) void playSubmitSound(audioReady, canPlaySound);
+    setJournal(updated, !syncFeedback);
+    if (sound) void showLogFeedback(pulse, updated, audioReady, syncFeedback);
+    else if (pulse !== undefined) timeline.pulse(pulse);
     after?.(originatingDialog === dialogVersion);
   } catch (failure) {
     error.textContent = failure.message || 'Could not save. Try again.';
@@ -313,7 +320,7 @@ function finishLog(index, activity, amount, message, { added = false } = {}) {
   };
   persist(write, message, {
     pulse: amount === undefined ? undefined : index,
-    canPlaySound: added ? () => Boolean(logFor(journal?.days[date]?.values, activity.id)) : undefined,
+    sound: added,
     after: (sameDialog) => {
       if (amount === undefined) timeline.clearPulse(index);
       if (sameDialog && dialog.open) closeDialog();
@@ -437,3 +444,4 @@ byId('retry-journal').addEventListener('click', async () => {
 });
 journalStore.subscribe(refreshJournal);
 void refreshJournal();
+void preloadSubmitSounds();

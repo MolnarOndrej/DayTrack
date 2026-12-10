@@ -941,7 +941,7 @@ test('ambient effects pause out of focus and resume from the same frame', async 
   assert.notEqual(frames.resumed.accent, frames.moving.accent);
 });
 
-test('new logs update the graph before audio starts, and deleting them clears the trailing curve', async (t) => {
+test('clips preload once, new logs animate with audible playback, and deleting them clears the trailing curve', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects, () => {
     const activity = { id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] };
     const date = new Date();
@@ -956,19 +956,32 @@ test('new logs update the graph before audio starts, and deleting them clears th
     const fetchAsset = window.fetch;
     const decoder = new OfflineAudioContext(1, 1, 44100);
     window.clipRequests = [];
-    window.clipReady = [];
+    window.clipReady = new Map();
+    window.downloadedClips = [];
+    window.manifestRequests = 0;
+    window.audioContexts = 0;
+    window.audioTime = 1;
     window.playedSounds = [];
-    window.fetch = async (path) => {
+    window.fetch = async (path, options) => {
+      if (path === '/submitsounds.json') window.manifestRequests++;
       if (path.startsWith('/submitsounds/')) {
         window.clipRequests.push(path);
-        await new Promise((resolve) => window.clipReady.push(resolve));
+        await new Promise((resolve) => window.clipReady.set(path, resolve));
+        const response = await fetchAsset(path, options);
+        const bytes = await response.arrayBuffer();
+        window.downloadedClips.push(path);
+        return new Response(bytes, { status: response.status });
       }
-      return fetchAsset(path);
+      return fetchAsset(path, options);
     };
     window.AudioContext = class {
       state = 'suspended';
       destination = {};
-      currentTime = 1;
+      baseLatency = .5;
+
+      constructor() { window.audioContexts++; }
+
+      get currentTime() { return window.audioTime; }
 
       async resume() {
         await new Promise((resolve) => { window.finishAudioResume = resolve; });
@@ -1022,7 +1035,6 @@ test('new logs update the graph before audio starts, and deleting them clears th
     const trailing = dates.slice(today - 6, today + 1);
     const positions = () => trailing.map((day) => day.getBoundingClientRect().top);
     const baseline = positions();
-    const files = await fetch('/submitsounds.json').then((response) => response.json());
     const logRow = () => find('#day-content .log-row');
 
     async function until(done, message) {
@@ -1032,30 +1044,22 @@ test('new logs update the graph before audio starts, and deleting them clears th
       }
     }
 
-    function ringAlpha(day) {
+    function ringAlpha(day, radius) {
       const box = day.getBoundingClientRect();
       const x = Math.round(box.left + box.width / 2);
-      const y = Math.round(box.top - canvas.getBoundingClientRect().top + 21 - 41);
+      const y = Math.round(box.top - canvas.getBoundingClientRect().top + 21 - radius);
       const pixels = context.getImageData(x - 1, y - 2, 3, 5).data;
       return Math.max(...pixels.filter((_, index) => index % 4 === 3));
     }
 
-    async function save(day, amount, file) {
+    async function save(day, amount, path) {
       day.click();
-      Math.random = () => (files.indexOf(file) + .5) / files.length;
-      const top = day.getBoundingClientRect().top;
-      const count = window.clipRequests.length;
+      const paths = window.clipRequests;
+      Math.random = () => (paths.indexOf(path) + .5) / paths.length;
       find('.inline-editor input').value = amount;
       find('.inline-editor [type="submit"]').click();
-      await until(() => logRow() && window.clipReady.length > count, 'Save or sound request did not finish');
-      window.advanceDayTrack(90);
-      await frame();
-      return {
-        saved: logRow().innerText.trim(),
-        rise: top - day.getBoundingClientRect().top,
-        ring: ringAlpha(day),
-        sounds: window.playedSounds.length,
-      };
+      await until(() => logRow(), 'Save did not finish');
+      return logRow().innerText.trim();
     }
 
     async function remove() {
@@ -1065,45 +1069,74 @@ test('new logs update the graph before audio starts, and deleting them clears th
       await frame();
     }
 
-    const firstSave = await save(first, 20, 'submitsounds/2.mp3');
-    window.advanceDayTrack(350);
+    await until(() => window.clipReady.size === 16, 'Clips were not requested on page load');
+    const startupAudioContexts = window.audioContexts;
+    const clip = '/submitsounds/2.mp3';
+    const firstSave = await save(first, 20, clip);
+    window.advanceDayTrack(600);
     await frame();
-    const firstSettled = first.getBoundingClientRect().top;
-    window.clipReady[0]();
+    const beforeDownload = first.getBoundingClientRect().top;
+    window.clipReady.get(clip)();
     await until(() => window.decodedClips === 1, 'First clip did not decode');
     const beforeResume = window.playedSounds.length;
     window.finishAudioResume();
     await until(() => window.playedSounds.length === 1, 'First clip did not play');
-    const afterResume = first.getBoundingClientRect().top;
-
-    const secondSave = await save(second, 30, 'submitsounds/9.mp3');
-    await remove();
-    const afterDeleteRing = ringAlpha(second);
-    window.clipReady[1]();
-    await until(() => window.decodedClips === 2, 'Second clip did not decode');
+    window.audioTime = 1.4;
+    window.advanceDayTrack(500);
     await frame();
+    const beforeOutput = first.getBoundingClientRect().top;
+    const ringRadius = 6 + 35 * (1 - .75 ** 4);
+    const beforeRing = ringAlpha(first, ringRadius);
+    window.audioTime = 2.5;
+    await frame();
+    const early = { top: first.getBoundingClientRect().top, ring: ringAlpha(first, ringRadius) };
+    window.advanceDayTrack(4500);
+    await frame();
+    const heldTop = first.getBoundingClientRect().top;
+    window.audioTime = 5.51;
+    await frame();
+    const firstSettled = first.getBoundingClientRect().top;
+
+    for (const [path, finish] of window.clipReady) {
+      if (path !== clip) finish();
+    }
+    await until(() => window.downloadedClips.length === 16, 'Clips did not finish preloading');
+    await frame();
+    const secondSave = await save(second, 30, clip);
+    await until(() => window.playedSounds.length === 2, 'Cached clip did not play again');
+    window.audioTime += 1.5;
+    await frame();
+    const secondRing = ringAlpha(second, ringRadius);
+    await remove();
+    const afterDeleteRing = ringAlpha(second, ringRadius);
     first.click();
     await remove();
     window.advanceDayTrack(440);
     await frame();
     return {
-      baseline, firstSave, beforeResume, firstSettled, afterResume, secondSave, afterDeleteRing,
-      afterDelete: positions(), requests: window.clipRequests, played: window.playedSounds,
+      baseline, startupAudioContexts, firstSave, beforeResume, beforeDownload, beforeOutput, beforeRing,
+      early, heldTop, firstSettled, secondSave, secondRing, afterDeleteRing,
+      afterDelete: positions(), requests: window.clipRequests, manifestRequests: window.manifestRequests,
+      played: window.playedSounds,
     };
   });
 
-  for (const [save, amount, sounds] of [[result.firstSave, 20, 0], [result.secondSave, 30, 1]]) {
-    assert.equal(save.saved, 'Walking\n' + amount + ' min');
-    assert.ok(save.rise > 10 && save.ring > 35, JSON.stringify(save));
-    assert.equal(save.sounds, sounds);
-  }
-  assert.ok(result.firstSettled < result.baseline[2] - result.firstSave.rise);
+  assert.equal(result.firstSave, 'Walking\n20 min');
+  assert.equal(result.secondSave, 'Walking\n30 min');
+  assert.equal(result.startupAudioContexts, 0);
+  assert.equal(result.beforeDownload, result.baseline[2]);
   assert.equal(result.beforeResume, 0);
-  assert.equal(result.firstSettled, result.afterResume);
-  assert.deepEqual(result.requests, ['/submitsounds/2.mp3', '/submitsounds/9.mp3']);
-  assert.deepEqual(result.played, [{
-    started: 1, offset: .10, duration: 4, gain: [['level', .25, 1], ['level', .25, 4.25], ['fade', 0, 5]],
-  }]);
+  assert.equal(result.beforeOutput, result.beforeDownload);
+  assert.ok(result.firstSettled < result.early.top && result.early.top < result.beforeOutput);
+  assert.ok(result.early.ring > result.beforeRing + 50, JSON.stringify(result.early));
+  assert.equal(result.early.top, result.heldTop);
+  assert.equal(result.manifestRequests, 1);
+  assert.deepEqual([...result.requests].sort(), Array.from({ length: 16 }, (_, index) => `/submitsounds/${index + 1}.mp3`).sort());
+  assert.deepEqual(result.played, [1, 5.51].map((started) => ({
+    started, offset: .10, duration: 4,
+    gain: [['level', .25, started], ['level', .25, started + 4 - .75], ['fade', 0, started + 4]],
+  })));
+  assert.ok(result.secondRing > 50, JSON.stringify(result.secondRing));
   assert.equal(result.afterDeleteRing, 0);
   assert.deepEqual(result.afterDelete, result.baseline);
   assert.ok(result.baseline.every((top) => top === result.baseline[0]));

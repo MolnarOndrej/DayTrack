@@ -55,7 +55,7 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     return motion.matches || !heights.size ? 1 : scoreProgressAt(now);
   }
 
-  function updateScores(nextScore, now) {
+  function updateScores(nextScore, now, playbackProgressAt) {
     const progress = heightProgress(now);
     const oldHeights = heights;
     heights = new Map();
@@ -68,7 +68,10 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
         }
       }
     }
-    scoreProgressAt = (frame) => 1 - (1 - clamp((frame - now) / heightAnimationMs, 0, 1)) ** 3;
+    scoreProgressAt = playbackProgressAt ? (frame) => {
+      const fraction = clamp(playbackProgressAt(frame), 0, 1);
+      return fraction ** 2 * (3 - 2 * fraction);
+    } : (frame) => 1 - (1 - clamp((frame - now) / heightAnimationMs, 0, 1)) ** 3;
     score = nextScore;
     geometry = undefined;
     layoutDirty = true;
@@ -238,16 +241,17 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     const paletteChanged = updateColors(paletteFor(score(selectedIsVisible ? selected : Math.round(camera), today)), ambientNow);
     if (wave && ambientNow >= wave.ends) wave = undefined;
     ripples = ripples.filter((ripple) => {
-      ripple.progress = Math.max(0, ripple.progressAt(now));
+      ripple.progress = ripple.progressAt(now);
       return ripple.progress < 1;
     });
-    const effects = Boolean(wave || ripples.length);
+    const visibleRipples = ripples.filter((ripple) => ripple.progress >= 0);
+    const effects = Boolean(wave || visibleRipples.length);
     if (geometryChanged || layoutDirty || paletteChanged || effects || paintedEffects) {
       const panel = wave?.panel?.getBoundingClientRect();
       const visit = panel?.height ? { panel, stage: stage.getBoundingClientRect() } : null;
       paintGraph(canvas, {
         width, height, ratio, points, pointAt, curve, colors, today, selected, baseline, spacing,
-        wave, ripples, now: ambientNow, visit, drawerGlow,
+        wave, ripples: visibleRipples, now: ambientNow, visit, drawerGlow,
       });
       paintedEffects = effects;
     }
@@ -441,6 +445,13 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     pulse(index) {
       if (motion.matches) return;
       ripples.push(createRipple(index, performance.now(), { spacing, width }));
+      schedule();
+    },
+    showSavedLog(index, nextScore, playback) {
+      const now = performance.now();
+      const playbackProgressAt = playback && ((frame) => playback.elapsedAt(frame) / playback.duration);
+      updateScores(nextScore, now, playbackProgressAt);
+      if (!motion.matches) ripples.push(createRipple(index, now, { spacing, width }, playbackProgressAt));
       schedule();
     },
     clearPulse(index) {
