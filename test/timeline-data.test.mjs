@@ -22,11 +22,14 @@ test('day indexes stay consecutive across year boundaries and use short ordinal 
   }
 });
 
-test('values lift their day and blanks dip gently after the first active day', () => {
+test('values lift their day and only blanks between active days can dip', () => {
   const journal = { activities: [], days: {} };
   const { id } = activity(journal, 1, 'minutes');
   const key = keyForIndex(today - 5);
+  const latest = keyForIndex(today - 1);
   addLog(journal, key, id, 15);
+  addLog(journal, latest, id, 10);
+  addLog(journal, keyForIndex(today + 2), id, 10);
   const low = timelineScores(journal);
   assert.ok(low(today - 5, today).height > 0);
   assert.equal(low(today - 4, today).height, 0);
@@ -38,6 +41,10 @@ test('values lift their day and blanks dip gently after the first active day', (
   editLog(journal, key, id, 90);
   const high = timelineScores(journal);
   assert.ok(high(today - 5, today).height > low(today - 5, today).height);
+  removeLog(journal, latest, id);
+  const trailing = timelineScores(journal);
+  assert.equal(trailing(today - 5, today).height, high(today - 5, today).height);
+  for (let day = today - 4; day <= today; day++) assert.equal(trailing(day, today).height, 0);
   removeLog(journal, key, id);
   assert.ok(!journal.days[key]);
   const after = timelineScores(journal);

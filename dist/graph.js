@@ -455,32 +455,28 @@ function traversalAt(wave, now, colors, layout, { complete = true, after = wave?
   }
 }
 
-export function createRipple(index, started, { spacing, width }, audioProgressAt) {
+export function createRipple(index, started, { spacing, width }) {
   const distance = rippleReach * spacing;
   const speed = glowSpeedForWidth(width);
   return {
     index,
     distance,
-    audioBound: Boolean(audioProgressAt),
-    progressAt: audioProgressAt ?? ((now) => (now - started) * speed / distance),
+    progressAt: (now) => (now - started) * speed / distance,
   };
 }
 
 function rippleHeads(ripple, colors, layout) {
-  const { index, progress, audioBound, distance } = ripple;
+  const { index, progress, distance } = ripple;
   const directions = [-1, 1];
-  if (!audioBound) {
-    ripple.tracks ??= directions.map((direction) => graphTrack(
-      followGraph(index, index + direction * rippleReach), layout,
-    ));
-  }
-  const spread = rippleReach * (1 - (1 - progress) ** 2);
+  ripple.tracks ??= directions.map((direction) => graphTrack(
+    followGraph(index, index + direction * rippleReach), layout,
+  ));
   const traveled = distance * progress;
   return directions.map((direction, side) => {
-    const track = ripple.tracks?.[side];
+    const track = ripple.tracks[side];
     // Each side fades by the time it reaches its own endpoint, even on an uneven graph.
-    const fraction = track ? Math.min(1, traveled / Math.min(distance, track.length)) : progress;
-    const day = track ? track.at(traveled, layout).day : index + direction * spread;
+    const fraction = Math.min(1, traveled / Math.min(distance, track.length));
+    const day = track.at(traveled, layout).day;
     return head(day, direction, direction === 1 ? colors.accent : colors.spark, 1.65 * (1 - fraction) ** 2, 1.5);
   });
 }
@@ -508,11 +504,11 @@ function circle(context, x, y, size) {
   context.arc(x, y, size, 0, 2 * Math.PI);
 }
 
-function paintRipple(context, { index, progress, audioBound, distance }, color, points) {
+function paintRipple(context, { index, progress, distance }, color, points) {
   const origin = points[index - points[0].index];
   if (!origin) return;
   const remaining = 1 - progress;
-  const radius = audioBound ? 35 * (1 - remaining ** 4) : Math.min(35, distance * progress);
+  const radius = Math.min(35, distance * progress);
   circle(context, origin.x, origin.y, 6 + radius);
   context.strokeStyle = tint(color, .92 * remaining ** 3);
   context.lineWidth = 1.5 + remaining;

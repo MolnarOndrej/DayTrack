@@ -53,8 +53,9 @@ export function timelineScores(journal) {
     if (index > today) return { height: 0, power: 0, count: 0 };
     const total = totals.get(index);
     if (!total?.count) {
-      const previous = lastActiveBefore(index);
-      const gap = index < today && previous !== undefined ? index - previous - 1 : 0;
+      const latest = lastActiveBefore(today + 1);
+      const previous = index < latest ? lastActiveBefore(index) : undefined;
+      const gap = previous === undefined ? 0 : index - previous - 1;
       return { height: gap ? -0.33 * gap / (gap + 3) : 0, power: 0, count: 0 };
     }
 

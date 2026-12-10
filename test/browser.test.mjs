@@ -941,52 +941,44 @@ test('ambient effects pause out of focus and resume from the same frame', async 
   assert.notEqual(frames.resumed.accent, frames.moving.accent);
 });
 
-test('new log sounds, ripples and node movement share a playback clock even on cold start', async (t) => {
+test('new logs update the graph before audio starts, and deleting them clears the trailing curve', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects, () => {
-    const activities = ['Reading', 'Walking', 'Writing'].map((text) => ({
-      id: text, text, type: 'minutes', unit: 'min', goals: [],
-    }));
+    const activity = { id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] };
+    const date = new Date();
+    const older = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate() - 7)).toISOString().slice(0, 10);
     if (!localStorage.getItem('daytrack.timeline.v1')) {
-      localStorage.setItem('daytrack.timeline.v1', JSON.stringify({ activities, days: {} }));
+      const values = { walk: { amount: 10, effort: .2, type: 'minutes', unit: 'min' } };
+      localStorage.setItem('daytrack.timeline.v1', JSON.stringify({
+        activities: [activity], days: { [older]: { values } },
+      }));
     }
 
     const fetchAsset = window.fetch;
     const decoder = new OfflineAudioContext(1, 1, 44100);
-    window.soundRequests = [];
+    window.clipRequests = [];
+    window.clipReady = [];
     window.playedSounds = [];
-    window.decodedSounds = 0;
-    window.audioTime = 1;
-    window.audioOutputLag = .8;
-    window.fetch = (path) => {
-      if (path.startsWith('/submitsounds/')) window.soundRequests.push(path);
+    window.fetch = async (path) => {
+      if (path.startsWith('/submitsounds/')) {
+        window.clipRequests.push(path);
+        await new Promise((resolve) => window.clipReady.push(resolve));
+      }
       return fetchAsset(path);
     };
     window.AudioContext = class {
       state = 'suspended';
       destination = {};
-
-      get currentTime() { return window.audioTime; }
+      currentTime = 1;
 
       async resume() {
         await new Promise((resolve) => { window.finishAudioResume = resolve; });
         this.state = 'running';
       }
 
-      getOutputTimestamp() {
-        return {
-          contextTime: window.audioTime - window.audioOutputLag - .05,
-          performanceTime: performance.now() - 50,
-        };
-      }
-
       async decodeAudioData(bytes) {
         const buffer = await decoder.decodeAudioData(bytes);
-        window.decodedSounds++;
-        // Exercise the short-clip path with a two-second excerpt of the decoded asset.
-        if (!window.shortClip) return buffer;
-        const excerpt = decoder.createBuffer(1, decoder.sampleRate * 2, decoder.sampleRate);
-        excerpt.copyToChannel(buffer.getChannelData(0).subarray(0, excerpt.length), 0);
-        return excerpt;
+        window.decodedClips = (window.decodedClips ?? 0) + 1;
+        return buffer;
       }
 
       createBufferSource() {
@@ -997,7 +989,7 @@ test('new log sounds, ripples and node movement share a playback clock even on c
             return node;
           },
           start(started, offset, duration) {
-            window.playedSounds.push({ started, offset, duration, original: this.buffer.duration, gain: volume.events });
+            window.playedSounds.push({ started, offset, duration, gain: volume.events });
           },
         };
       }
@@ -1023,149 +1015,117 @@ test('new log sounds, ripples and node movement share a playback clock even on c
     const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const canvas = find('#graph');
     const context = canvas.getContext('2d');
-    const day = find('[aria-current="date"]').previousElementSibling;
+    const dates = [...document.querySelectorAll('.day')];
+    const today = dates.indexOf(find('[aria-current="date"]'));
+    const first = dates[today - 4];
+    const second = dates[today - 1];
+    const trailing = dates.slice(today - 6, today + 1);
+    const positions = () => trailing.map((day) => day.getBoundingClientRect().top);
+    const baseline = positions();
     const files = await fetch('/submitsounds.json').then((response) => response.json());
-    const random = Math.random;
-    day.click();
+    const logRow = () => find('#day-content .log-row');
 
-    function alphaAt(x, y, height = 3) {
-      const pixels = context.getImageData(Math.round(x) - 1, Math.round(y) - Math.floor(height / 2), 3, height).data;
+    async function until(done, message) {
+      for (let tries = 0; !done(); tries++) {
+        if (tries === 90) throw new Error(message);
+        await frame();
+      }
+    }
+
+    function ringAlpha(day) {
+      const box = day.getBoundingClientRect();
+      const x = Math.round(box.left + box.width / 2);
+      const y = Math.round(box.top - canvas.getBoundingClientRect().top + 21 - 41);
+      const pixels = context.getImageData(x - 1, y - 2, 3, 5).data;
       return Math.max(...pixels.filter((_, index) => index % 4 === 3));
     }
 
-    function ringAlpha(radius = 35, height = 17) {
-      const box = day.getBoundingClientRect();
-      return alphaAt(box.left + box.width / 2, box.top - canvas.getBoundingClientRect().top + 21 - radius, height);
-    }
-
-    function waveAlpha(progress) {
-      const box = day.getBoundingClientRect();
-      const neighbour = day.previousElementSibling.getBoundingClientRect();
-      const spread = 4.2 * (1 - (1 - progress) ** 2);
-      const x = box.left + box.width / 2 - (box.left - neighbour.left) * spread;
-      return alphaAt(x, neighbour.top - canvas.getBoundingClientRect().top + 21);
-    }
-
-    async function save(activity, amount, file, started) {
+    async function save(day, amount, file) {
+      day.click();
       Math.random = () => (files.indexOf(file) + .5) / files.length;
-      if (!find('.inline-editor')) find('#day-content .add-button').click();
-      const picker = find('.inline-editor select');
-      picker.value = activity;
-      picker.dispatchEvent(new Event('change'));
+      const top = day.getBoundingClientRect().top;
+      const count = window.clipRequests.length;
       find('.inline-editor input').value = amount;
-      window.audioTime = started;
-      await frame();
-      const box = day.getBoundingClientRect();
-      const nodeRise = () => box.top - day.getBoundingClientRect().top;
-      const x = Math.round(box.left + box.width / 2);
-      const y = Math.round(box.top - canvas.getBoundingClientRect().top + 21);
-      const beforeRipple = () => alphaAt(x, y - 25, 7);
-      const beforeAlpha = beforeRipple();
-      const count = window.playedSounds.length + 1;
       find('.inline-editor [type="submit"]').click();
-      if (count === 1) {
-        for (let tries = 0; !window.decodedSounds; tries++) {
-          if (tries === 90) throw new Error('First submit sound did not decode');
-          await frame();
-        }
-        await frame();
-        window.advanceDayTrack(600);
-        await frame();
-        if (!find(`[data-activity="${activity}"]`) || nodeRise() !== 0 || beforeRipple() !== beforeAlpha) {
-          throw new Error('The first log should be saved without moving or pulsing while the audio device starts');
-        }
-        window.finishAudioResume();
-      }
-      for (let tries = 0; window.playedSounds.length < count; tries++) {
-        if (tries === 90) throw new Error('Submit sound did not play');
-        await frame();
-      }
-      Math.random = random;
-      window.audioTime = started + .75;
+      await until(() => logRow() && window.clipReady.length > count, 'Save or sound request did not finish');
+      window.advanceDayTrack(90);
       await frame();
-      const waiting = {
-        saved: find(`[data-activity="${activity}"]`)?.innerText.trim(),
-        nodeRise: nodeRise(),
-        rippleAlpha: beforeRipple() - beforeAlpha,
+      return {
+        saved: logRow().innerText.trim(),
+        rise: top - day.getBoundingClientRect().top,
+        ring: ringAlpha(day),
+        sounds: window.playedSounds.length,
       };
-      const sound = window.playedSounds.at(-1);
-      const seek = (fraction) => {
-        window.audioTime = started + window.audioOutputLag + sound.duration * fraction;
-      };
-      const elapsed = .18;
-      seek(elapsed / sound.duration);
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const radius = 6 + 35 * (1 - (1 - elapsed / sound.duration) ** 4);
-      const onset = { rise: nodeRise(), ring: ringAlpha(radius, 3) };
-      window.advanceDayTrack(4500);
-      await frame();
-      const heldRise = nodeRise();
-      seek(.25);
-      await frame();
-      const early = { rise: nodeRise(), ring: ringAlpha(), wave: waveAlpha(.25) };
-      seek(.5);
-      await frame();
-      const halfwayRise = nodeRise();
-      seek(.65);
-      await frame();
-      const late = { rise: nodeRise(), ring: ringAlpha(), wave: waveAlpha(.65) };
-      seek(.9);
-      await frame();
-      const fadingRise = nodeRise();
-      seek(1 + .002 / sound.duration);
-      await frame();
-      return { waiting, onset, heldRise, early, halfwayRise, late, fadingRise, after: {
-        rise: nodeRise(), top: day.getBoundingClientRect().top,
-        ring: ringAlpha(), earlyWave: waveAlpha(.25), lateWave: waveAlpha(.65),
-      } };
     }
 
-    const first = await save('Reading', 5, 'submitsounds/2.mp3', 1);
-    await save('Walking', 8, 'submitsounds/9.mp3', 6);
-    window.shortClip = true;
-    const short = await save('Writing', 12, 'submitsounds/10.mp3', 11);
-    return { first, short, played: window.playedSounds, requests: window.soundRequests };
+    async function remove() {
+      logRow().click();
+      find('dialog .log-delete').click();
+      await until(() => !logRow() && !find('dialog').open, 'Delete did not finish');
+      await frame();
+    }
+
+    const firstSave = await save(first, 20, 'submitsounds/2.mp3');
+    window.advanceDayTrack(350);
+    await frame();
+    const firstSettled = first.getBoundingClientRect().top;
+    window.clipReady[0]();
+    await until(() => window.decodedClips === 1, 'First clip did not decode');
+    const beforeResume = window.playedSounds.length;
+    window.finishAudioResume();
+    await until(() => window.playedSounds.length === 1, 'First clip did not play');
+    const afterResume = first.getBoundingClientRect().top;
+
+    const secondSave = await save(second, 30, 'submitsounds/9.mp3');
+    await remove();
+    const afterDeleteRing = ringAlpha(second);
+    window.clipReady[1]();
+    await until(() => window.decodedClips === 2, 'Second clip did not decode');
+    await frame();
+    first.click();
+    await remove();
+    window.advanceDayTrack(440);
+    await frame();
+    return {
+      baseline, firstSave, beforeResume, firstSettled, afterResume, secondSave, afterDeleteRing,
+      afterDelete: positions(), requests: window.clipRequests, played: window.playedSounds,
+    };
   });
-  assert.deepEqual(result.first.waiting, { saved: 'Reading\n5 min', nodeRise: 0, rippleAlpha: 0 });
-  assert.deepEqual(result.requests, ['/submitsounds/2.mp3', '/submitsounds/9.mp3', '/submitsounds/10.mp3']);
-  for (const [index, sound] of result.played.slice(0, 2).entries()) {
-    const started = 1 + index * 5;
-    assert.ok(sound.original > 4);
-    assert.equal(sound.started, started);
-    assert.equal(sound.offset, [.10, .61][index]);
-    assert.equal(sound.duration, 4);
-    assert.deepEqual(sound.gain, [['level', .25, started], ['level', .25, started + 3.25], ['fade', 0, started + 4]]);
+
+  for (const [save, amount, sounds] of [[result.firstSave, 20, 0], [result.secondSave, 30, 1]]) {
+    assert.equal(save.saved, 'Walking\n' + amount + ' min');
+    assert.ok(save.rise > 10 && save.ring > 35, JSON.stringify(save));
+    assert.equal(save.sounds, sounds);
   }
-  assert.deepEqual(result.played[2], {
-    started: 11, offset: .01, duration: 1.99, original: 2,
-    gain: [['level', .25, 11], ['level', .25, 12.24], ['fade', 0, 12.99]],
-  });
-  for (const { onset, heldRise, early, halfwayRise, late, fadingRise, after } of [result.first, result.short]) {
-    const rises = [0, onset.rise, early.rise, halfwayRise, late.rise, fadingRise, after.rise];
-    assert.ok(rises.slice(1).every((rise, index) => rise > rises[index]), JSON.stringify(rises));
-    assert.ok(Math.abs(halfwayRise / after.rise - .5) < .02, JSON.stringify(rises));
-    assert.ok(onset.ring > 160, JSON.stringify(onset));
-    assert.equal(heldRise, onset.rise);
-    const earlyWave = early.wave - after.earlyWave;
-    const lateWave = late.wave - after.lateWave;
-    assert.ok(early.ring > late.ring + 50 && late.ring > after.ring + 5, JSON.stringify({ early, late, after }));
-    assert.ok(earlyWave > lateWave + 15 && lateWave > 12, JSON.stringify({ early, late, after }));
-  }
+  assert.ok(result.firstSettled < result.baseline[2] - result.firstSave.rise);
+  assert.equal(result.beforeResume, 0);
+  assert.equal(result.firstSettled, result.afterResume);
+  assert.deepEqual(result.requests, ['/submitsounds/2.mp3', '/submitsounds/9.mp3']);
+  assert.deepEqual(result.played, [{
+    started: 1, offset: .10, duration: 4, gain: [['level', .25, 1], ['level', .25, 4.25], ['fade', 0, 5]],
+  }]);
+  assert.equal(result.afterDeleteRing, 0);
+  assert.deepEqual(result.afterDelete, result.baseline);
+  assert.ok(result.baseline.every((top) => top === result.baseline[0]));
 
   await page.reload();
   await settle(page);
   const reloaded = await page.evaluate(() => {
-    const day = document.querySelector('[aria-current="date"]').previousElementSibling;
-    day.click();
+    const dates = [...document.querySelectorAll('.day')];
+    const today = dates.indexOf(document.querySelector('[aria-current="date"]'));
+    const logs = [];
+    for (const offset of [-7, -4, -1]) {
+      dates[today + offset].click();
+      logs.push(document.querySelector('.log-row')?.innerText.trim() ?? null);
+    }
     return {
-      top: day.getBoundingClientRect().top,
-      logs: [...document.querySelectorAll('.log-row')].map((row) => row.innerText.trim()),
+      logs,
+      trailing: dates.slice(today - 6, today + 1).map((day) => day.getBoundingClientRect().top),
     };
   });
-  assert.equal(reloaded.top, result.short.after.top);
-  assert.deepEqual(reloaded.logs, ['Reading\n5 min', 'Walking\n8 min', 'Writing\n12 min']);
+  assert.deepEqual(reloaded.logs, ['Walking\n10 min', null, null]);
+  assert.deepEqual(reloaded.trailing, result.afterDelete);
 });
-
 test('swiping reveals the glow continuing at the same speed beyond either end of its route', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects);
 

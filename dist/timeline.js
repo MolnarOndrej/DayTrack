@@ -18,7 +18,6 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
   let score = () => emptyScore;
   let heights = new Map();
   let scoreProgressAt;
-  let pendingLogEffects = [];
   let wave;
   let ripples = [];
   let geometry;
@@ -56,7 +55,7 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     return motion.matches || !heights.size ? 1 : scoreProgressAt(now);
   }
 
-  function updateScores(nextScore, now, playbackProgressAt) {
+  function updateScores(nextScore, now) {
     const progress = heightProgress(now);
     const oldHeights = heights;
     heights = new Map();
@@ -69,25 +68,10 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
         }
       }
     }
-    scoreProgressAt = playbackProgressAt ? (frame) => {
-      const fraction = clamp(playbackProgressAt(frame), 0, 1);
-      return fraction ** 2 * (3 - 2 * fraction);
-    } : (frame) => 1 - (1 - clamp((frame - now) / heightAnimationMs, 0, 1)) ** 3;
+    scoreProgressAt = (frame) => 1 - (1 - clamp((frame - now) / heightAnimationMs, 0, 1)) ** 3;
     score = nextScore;
     geometry = undefined;
     layoutDirty = true;
-  }
-
-  function startLogEffects(now) {
-    pendingLogEffects = pendingLogEffects.filter(({ index, playbackProgressAt, getScores }) => {
-      if (!motion.matches && playbackProgressAt?.(now) < 0) return true;
-      const nextScore = getScores();
-      if (nextScore) updateScores(nextScore, now, playbackProgressAt);
-      if (!motion.matches) {
-        ripples.push(createRipple(index, now, { spacing, width }, playbackProgressAt));
-      }
-      return false;
-    });
   }
 
   function resize() {
@@ -245,7 +229,6 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     } else if (motion.matches || Math.abs(target - camera) < .002) camera = target;
     else camera += (target - camera) * (1 - Math.exp(-elapsed / (gesture?.dragging ? 27 : 82)));
 
-    if (pendingLogEffects.length) startLogEffects(now);
     const progress = heightProgress(now);
     const geometryChanged = geometry?.camera !== camera || heights.size > 0;
     if (geometryChanged) geometry = createGeometry(progress);
@@ -278,7 +261,7 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
       layoutDirty = false;
     }
     const ambientRunning = ambientPausedAt === null;
-    if (todaySwipe || camera !== target || (ambientRunning && wave) || pendingLogEffects.length
+    if (todaySwipe || camera !== target || (ambientRunning && wave)
       || ripples.length || (heights.size && progress < 1)) schedule();
     else if (!motion.matches && ambientRunning) colorTimer = setTimeout(schedule, 40);
     if (progress === 1) heights.clear();
@@ -460,10 +443,8 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
       ripples.push(createRipple(index, performance.now(), { spacing, width }));
       schedule();
     },
-    showSavedLog(index, playback, getScores) {
-      const playbackProgressAt = playback && ((now) => playback.elapsedAt(now) / playback.duration);
-      pendingLogEffects.push({ index, playbackProgressAt, getScores });
-      schedule();
+    clearPulse(index) {
+      ripples = ripples.filter((ripple) => ripple.index !== index);
     },
     setScores(nextScore) {
       updateScores(nextScore, performance.now());

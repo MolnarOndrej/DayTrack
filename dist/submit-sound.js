@@ -45,15 +45,7 @@ function soundOffset(buffer) {
   return 0;
 }
 
-function outputTime(now) {
-  const timestamp = audio.getOutputTimestamp?.();
-  if (timestamp?.performanceTime) {
-    return Math.min(audio.currentTime, timestamp.contextTime + (now - timestamp.performanceTime) / 1000);
-  }
-  return audio.currentTime - (audio.baseLatency ?? 0) - (audio.outputLatency ?? 0);
-}
-
-export async function playSubmitSound(audioReady) {
+export async function playSubmitSound(audioReady, canPlay) {
   if (!audio) return;
   try {
     sounds ??= await (await load('/submitsounds.json')).json();
@@ -62,7 +54,7 @@ export async function playSubmitSound(audioReady) {
     const response = await load(`/${path}`);
     const buffer = await audio.decodeAudioData(await response.arrayBuffer());
     await audioReady;
-    if (audio.state !== 'running') return;
+    if (audio.state !== 'running' || !canPlay()) return;
 
     const offset = soundOffset(buffer);
     const duration = Math.min(buffer.duration - offset, maxDuration);
@@ -83,9 +75,7 @@ export async function playSubmitSound(audioReady) {
     }
     volume.gain.linearRampToValueAtTime(0, ends);
     source.start(started, offset, duration);
-    return { duration, elapsedAt: (now) => outputTime(now) - started };
   } catch {
-    // Use the standalone ripple if the clip cannot play.
-    return undefined;
+    // Audio is optional feedback for a saved log.
   }
 }

@@ -14,7 +14,6 @@ const dialogContent = byId('dialog-content');
 const manage = byId('manage');
 const journalError = byId('journal-error');
 const announcement = byId('announcement');
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 let journal;
 let selected = null;
@@ -142,11 +141,11 @@ dialog.addEventListener('close', () => {
   }
 });
 
-function setJournal(updated, updateTimeline = true) {
+function setJournal(updated) {
   journal = updated;
   manage.disabled = !journal;
   journalError.hidden = Boolean(journal);
-  if (updateTimeline) timeline.setScores(timelineScores(journal));
+  timeline.setScores(timelineScores(journal));
 }
 
 async function refreshJournal() {
@@ -160,26 +159,17 @@ async function refreshJournal() {
   renderDay();
 }
 
-async function showLogFeedback(index, updated, audioReady) {
-  const playback = await playSubmitSound(audioReady);
-  timeline.showSavedLog(index, playback, () => {
-    if (journal === updated) return timelineScores(updated);
-  });
-}
-
-async function persist(write, error, { pulse, sound = false, after } = {}) {
+async function persist(write, error, { pulse, canPlaySound, after } = {}) {
   if (!journal || saving) return;
   saving = true;
   const originatingDialog = dialogVersion;
-  const syncFeedback = sound && !reducedMotion.matches;
   error.hidden = true;
-  const audioReady = sound ? unlockSubmitAudio() : undefined;
+  const audioReady = canPlaySound ? unlockSubmitAudio() : undefined;
   try {
     const updated = await write();
-    setJournal(updated, !syncFeedback);
-    if (syncFeedback) void showLogFeedback(pulse, updated, audioReady);
-    else if (sound) void playSubmitSound(audioReady);
-    else if (pulse !== undefined) timeline.pulse(pulse);
+    setJournal(updated);
+    if (pulse !== undefined) timeline.pulse(pulse);
+    if (canPlaySound) void playSubmitSound(audioReady, canPlaySound);
     after?.(originatingDialog === dialogVersion);
   } catch (failure) {
     error.textContent = failure.message || 'Could not save. Try again.';
@@ -323,8 +313,9 @@ function finishLog(index, activity, amount, message, { added = false } = {}) {
   };
   persist(write, message, {
     pulse: amount === undefined ? undefined : index,
-    sound: added,
+    canPlaySound: added ? () => Boolean(logFor(journal?.days[date]?.values, activity.id)) : undefined,
     after: (sameDialog) => {
+      if (amount === undefined) timeline.clearPulse(index);
       if (sameDialog && dialog.open) closeDialog();
       if (selected === index) logDraft = undefined;
       renderDay();
