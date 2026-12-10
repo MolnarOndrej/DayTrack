@@ -1,7 +1,7 @@
 import { formatQuantity, maxAmount } from './measurements.js';
 import { logFor } from './journal-data.js';
 import { journalStore } from './journal-storage.js';
-import { playSubmitSound, unlockSubmitAudio } from './submit-sound.js';
+import { playSubmitSound, preloadFirstSubmitSound, preloadSubmitSounds, unlockSubmitAudio } from './submit-sound.js';
 import { dateForIndex, fullLabel, keyForIndex, timelineScores, todayIndex } from './timeline-data.js';
 import { createTimeline } from './timeline.js';
 
@@ -160,25 +160,22 @@ async function refreshJournal() {
   renderDay();
 }
 
-async function showLogFeedback(index, updated, audioReady) {
-  const playback = await playSubmitSound(audioReady);
-  timeline.showSavedLog(index, playback, () => {
-    if (journal === updated) return timelineScores(updated);
-  });
+async function showLogFeedback(index, updated, audioReady, syncFeedback) {
+  const playback = await playSubmitSound(audioReady, () => journal === updated);
+  if (syncFeedback && journal === updated) timeline.showSavedLog(index, timelineScores(updated), playback);
 }
 
 async function persist(write, error, { pulse, sound = false, after } = {}) {
   if (!journal || saving) return;
   saving = true;
   const originatingDialog = dialogVersion;
-  const syncFeedback = sound && !reducedMotion.matches;
   error.hidden = true;
   const audioReady = sound ? unlockSubmitAudio() : undefined;
+  const syncFeedback = sound && !reducedMotion.matches;
   try {
     const updated = await write();
     setJournal(updated, !syncFeedback);
-    if (syncFeedback) void showLogFeedback(pulse, updated, audioReady);
-    else if (sound) void playSubmitSound(audioReady);
+    if (sound) void showLogFeedback(pulse, updated, audioReady, syncFeedback);
     else if (pulse !== undefined) timeline.pulse(pulse);
     after?.(originatingDialog === dialogVersion);
   } catch (failure) {
@@ -325,6 +322,7 @@ function finishLog(index, activity, amount, message, { added = false } = {}) {
     pulse: amount === undefined ? undefined : index,
     sound: added,
     after: (sameDialog) => {
+      if (amount === undefined) timeline.clearPulse(index);
       if (sameDialog && dialog.open) closeDialog();
       if (selected === index) logDraft = undefined;
       renderDay();
@@ -444,5 +442,21 @@ byId('retry-journal').addEventListener('click', async () => {
   await refreshJournal();
   if (journal) manage.focus({ preventScroll: true });
 });
+
+async function loadSaveSounds() {
+  const ready = await preloadFirstSubmitSound();
+  const warning = byId('sound-loading-warning');
+  if (!ready) {
+    warning.textContent = 'Save sounds are loading in the background.';
+    warning.hidden = false;
+  }
+  byId('sound-loading').hidden = true;
+  manage.closest('header').inert = false;
+  stage.closest('main').inert = false;
+  const available = await preloadSubmitSounds(() => { warning.hidden = true; });
+  if (!available) warning.textContent = 'Save sounds couldn’t load.';
+}
+
 journalStore.subscribe(refreshJournal);
 void refreshJournal();
+void loadSaveSounds();

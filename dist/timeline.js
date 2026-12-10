@@ -18,7 +18,6 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
   let score = () => emptyScore;
   let heights = new Map();
   let scoreProgressAt;
-  let pendingLogEffects = [];
   let wave;
   let ripples = [];
   let geometry;
@@ -76,18 +75,6 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     score = nextScore;
     geometry = undefined;
     layoutDirty = true;
-  }
-
-  function startLogEffects(now) {
-    pendingLogEffects = pendingLogEffects.filter(({ index, playbackProgressAt, getScores }) => {
-      if (!motion.matches && playbackProgressAt?.(now) < 0) return true;
-      const nextScore = getScores();
-      if (nextScore) updateScores(nextScore, now, playbackProgressAt);
-      if (!motion.matches) {
-        ripples.push(createRipple(index, now, { spacing, width }, playbackProgressAt));
-      }
-      return false;
-    });
   }
 
   function resize() {
@@ -245,7 +232,6 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     } else if (motion.matches || Math.abs(target - camera) < .002) camera = target;
     else camera += (target - camera) * (1 - Math.exp(-elapsed / (gesture?.dragging ? 27 : 82)));
 
-    if (pendingLogEffects.length) startLogEffects(now);
     const progress = heightProgress(now);
     const geometryChanged = geometry?.camera !== camera || heights.size > 0;
     if (geometryChanged) geometry = createGeometry(progress);
@@ -255,16 +241,17 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
     const paletteChanged = updateColors(paletteFor(score(selectedIsVisible ? selected : Math.round(camera), today)), ambientNow);
     if (wave && ambientNow >= wave.ends) wave = undefined;
     ripples = ripples.filter((ripple) => {
-      ripple.progress = Math.max(0, ripple.progressAt(now));
+      ripple.progress = ripple.progressAt(now);
       return ripple.progress < 1;
     });
-    const effects = Boolean(wave || ripples.length);
+    const visibleRipples = ripples.filter((ripple) => ripple.progress >= 0);
+    const effects = Boolean(wave || visibleRipples.length);
     if (geometryChanged || layoutDirty || paletteChanged || effects || paintedEffects) {
       const panel = wave?.panel?.getBoundingClientRect();
       const visit = panel?.height ? { panel, stage: stage.getBoundingClientRect() } : null;
       paintGraph(canvas, {
         width, height, ratio, points, pointAt, curve, colors, today, selected, baseline, spacing,
-        wave, ripples, now: ambientNow, visit, drawerGlow,
+        wave, ripples: visibleRipples, now: ambientNow, visit, drawerGlow,
       });
       paintedEffects = effects;
     }
@@ -278,7 +265,7 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
       layoutDirty = false;
     }
     const ambientRunning = ambientPausedAt === null;
-    if (todaySwipe || camera !== target || (ambientRunning && wave) || pendingLogEffects.length
+    if (todaySwipe || camera !== target || (ambientRunning && wave)
       || ripples.length || (heights.size && progress < 1)) schedule();
     else if (!motion.matches && ambientRunning) colorTimer = setTimeout(schedule, 40);
     if (progress === 1) heights.clear();
@@ -460,10 +447,15 @@ export function createTimeline({ stage, canvas, days, yearLabels, backToday, dra
       ripples.push(createRipple(index, performance.now(), { spacing, width }));
       schedule();
     },
-    showSavedLog(index, playback, getScores) {
-      const playbackProgressAt = playback && ((now) => playback.elapsedAt(now) / playback.duration);
-      pendingLogEffects.push({ index, playbackProgressAt, getScores });
+    showSavedLog(index, nextScore, playback) {
+      const now = performance.now();
+      const playbackProgressAt = playback && ((frame) => playback.elapsedAt(frame) / playback.duration);
+      updateScores(nextScore, now, playbackProgressAt);
+      if (!motion.matches) ripples.push(createRipple(index, now, { spacing, width }, playbackProgressAt));
       schedule();
+    },
+    clearPulse(index) {
+      ripples = ripples.filter((ripple) => ripple.index !== index);
     },
     setScores(nextScore) {
       updateScores(nextScore, performance.now());

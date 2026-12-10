@@ -36,27 +36,9 @@ export function timelineScores(journal) {
     const effort = values.reduce((sum, value) => sum + value.effort, day.retired?.effort ?? 0);
     return [indexForKey(key), { count, effort }];
   }));
-  const active = [...totals.keys()].filter((index) => totals.get(index).count).sort((a, b) => a - b);
-
-  function lastActiveBefore(index) {
-    let low = 0;
-    let high = active.length;
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      if (active[mid] < index) low = mid + 1;
-      else high = mid;
-    }
-    return active[low - 1];
-  }
-
   return (index, today) => {
-    if (index > today) return { height: 0, power: 0, count: 0 };
     const total = totals.get(index);
-    if (!total?.count) {
-      const previous = lastActiveBefore(index);
-      const gap = index < today && previous !== undefined ? index - previous - 1 : 0;
-      return { height: gap ? -0.33 * gap / (gap + 3) : 0, power: 0, count: 0 };
-    }
+    if (index > today || !total?.count) return { height: 0, power: 0, count: 0 };
 
     let pastCount = 0;
     for (let offset = 1; offset <= 7; offset++) pastCount += totals.get(index - offset)?.count ?? 0;

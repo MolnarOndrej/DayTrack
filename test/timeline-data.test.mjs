@@ -22,27 +22,27 @@ test('day indexes stay consecutive across year boundaries and use short ordinal 
   }
 });
 
-test('values lift their day and blanks dip gently after the first active day', () => {
+test('values lift their day and deleted middle logs return to the empty-day baseline', () => {
   const journal = { activities: [], days: {} };
   const { id } = activity(journal, 1, 'minutes');
-  const key = keyForIndex(today - 5);
-  addLog(journal, key, id, 15);
-  const low = timelineScores(journal);
-  assert.ok(low(today - 5, today).height > 0);
-  assert.equal(low(today - 4, today).height, 0);
-  assert.ok(low(today - 3, today).height < 0);
-  assert.ok(low(today - 2, today).height < low(today - 3, today).height);
-  assert.equal(low(today - 6, today).count, 0);
-  assert.equal(low(today, today).height, 0);
-  assert.equal(low(today + 1, today).height, 0);
-  editLog(journal, key, id, 90);
-  const high = timelineScores(journal);
-  assert.ok(high(today - 5, today).height > low(today - 5, today).height);
-  removeLog(journal, key, id);
-  assert.ok(!journal.days[key]);
+  const days = Array.from({ length: 6 }, (_, index) => today - 6 + index);
+  for (const day of days) addLog(journal, keyForIndex(day), id, 15);
+  addLog(journal, keyForIndex(today + 2), id, 10);
+  const before = timelineScores(journal);
+  const originalHeight = before(days[0], today).height;
+  assert.ok(originalHeight > 0);
+  assert.ok(days.every((day) => before(day, today).height === originalHeight));
+
+  editLog(journal, keyForIndex(days[0]), id, 90);
+  const editedHeight = timelineScores(journal)(days[0], today).height;
+  assert.ok(editedHeight > originalHeight);
+  for (const day of days.slice(2, 4)) removeLog(journal, keyForIndex(day), id);
   const after = timelineScores(journal);
-  assert.equal(after(today - 5, today).height, 0);
-  assert.equal(after(today - 2, today).height, 0);
+  assert.deepEqual(days.map((day) => after(day, today).height),
+    [editedHeight, originalHeight, 0, 0, originalHeight, originalHeight]);
+  for (const day of [today - 7, ...days.slice(2, 4), today, today + 2]) {
+    assert.deepEqual(after(day, today), { height: 0, power: 0, count: 0 });
+  }
 });
 
 test('standout power compares activity count with the previous seven days', () => {
