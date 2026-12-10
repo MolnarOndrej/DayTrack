@@ -57,13 +57,21 @@ function loadClip(path) {
   return clips.get(path);
 }
 
-export async function preloadSubmitSounds() {
+export async function preloadSubmitSounds(onProgress) {
+  let downloaded = 0;
+  let total = 0;
   try {
     const paths = await loadSounds();
-    await Promise.allSettled(paths.map(loadClip));
+    total = paths.length;
+    if (total) onProgress(downloaded, total);
+    await Promise.allSettled(paths.map(async (path) => {
+      await loadClip(path);
+      onProgress(++downloaded, total);
+    }));
   } catch {
     // Saving can retry if the sound list is temporarily unavailable.
   }
+  return { downloaded, total };
 }
 
 function soundOffset(buffer) {

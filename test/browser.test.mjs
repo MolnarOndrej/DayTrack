@@ -23,7 +23,20 @@ async function openDayTrack(t, ...beforeLoad) {
 }
 
 async function settle(page) {
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.evaluate(async () => {
+    const loading = document.querySelector('#sound-loading');
+    if (!loading.hidden) {
+      await new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (!loading.hidden) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(loading, { attributeFilter: ['hidden'] });
+      });
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
 }
 
 test('today starts centered with 21 dated dots, and year labels and touch swipes work on a phone', async (t) => {
@@ -941,7 +954,7 @@ test('ambient effects pause out of focus and resume from the same frame', async 
   assert.notEqual(frames.resumed.accent, frames.moving.accent);
 });
 
-test('clips preload once, new logs animate with audible playback, and deleting them clears the trailing curve', async (t) => {
+test('sound downloads gate startup, then cached clips animate with audible playback', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects, () => {
     const activity = { id: 'walk', text: 'Walking', type: 'minutes', unit: 'min', goals: [] };
     const date = new Date();
@@ -955,22 +968,19 @@ test('clips preload once, new logs animate with audible playback, and deleting t
 
     const fetchAsset = window.fetch;
     const decoder = new OfflineAudioContext(1, 1, 44100);
+    const holdDownloads = !sessionStorage.getItem('held-sound-downloads');
+    sessionStorage.setItem('held-sound-downloads', 'true');
     window.clipRequests = [];
     window.clipReady = new Map();
-    window.downloadedClips = [];
     window.manifestRequests = 0;
     window.audioContexts = 0;
     window.audioTime = 1;
     window.playedSounds = [];
     window.fetch = async (path, options) => {
       if (path === '/submitsounds.json') window.manifestRequests++;
-      if (path.startsWith('/submitsounds/')) {
+      if (holdDownloads && path.startsWith('/submitsounds/')) {
         window.clipRequests.push(path);
         await new Promise((resolve) => window.clipReady.set(path, resolve));
-        const response = await fetchAsset(path, options);
-        const bytes = await response.arrayBuffer();
-        window.downloadedClips.push(path);
-        return new Response(bytes, { status: response.status });
       }
       return fetchAsset(path, options);
     };
@@ -1021,20 +1031,12 @@ test('clips preload once, new logs animate with audible playback, and deleting t
     };
   });
   await page.setReducedMotion('no-preference');
-  await settle(page);
 
   const result = await page.evaluate(async () => {
     const find = (selector) => document.querySelector(selector);
     const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const canvas = find('#graph');
     const context = canvas.getContext('2d');
-    const dates = [...document.querySelectorAll('.day')];
-    const today = dates.indexOf(find('[aria-current="date"]'));
-    const first = dates[today - 4];
-    const second = dates[today - 1];
-    const trailing = dates.slice(today - 6, today + 1);
-    const positions = () => trailing.map((day) => day.getBoundingClientRect().top);
-    const baseline = positions();
     const logRow = () => find('#day-content .log-row');
 
     async function until(done, message) {
@@ -1070,13 +1072,40 @@ test('clips preload once, new logs animate with audible playback, and deleting t
     }
 
     await until(() => window.clipReady.size === 16, 'Clips were not requested on page load');
+    await frame();
+    const loading = find('#sound-loading');
+    const progress = find('#sound-progress');
+    const progressLabel = find('#sound-progress-label');
+    const todayButton = find('[aria-current="date"]');
+    todayButton.focus();
+    const initial = {
+      visible: loading.checkVisibility(), label: progressLabel.textContent, value: progress.value,
+      max: progress.max, timelineInert: find('main').inert, toolbarInert: find('.toolbar').inert,
+      dayFocused: document.activeElement === todayButton,
+    };
     const startupAudioContexts = window.audioContexts;
     const clip = '/submitsounds/2.mp3';
-    const firstSave = await save(first, 20, clip);
-    window.advanceDayTrack(600);
-    await frame();
-    const beforeDownload = first.getBoundingClientRect().top;
     window.clipReady.get(clip)();
+    await until(() => progress.value === 1, 'The first completed download was not counted');
+    const partial = { visible: loading.checkVisibility(), label: progressLabel.textContent };
+    for (const [path, finish] of window.clipReady) {
+      if (path !== clip) finish();
+    }
+    await until(() => loading.hidden, 'The loading screen did not close');
+    todayButton.focus();
+    const ready = {
+      progress: progress.value, dayFocused: document.activeElement === todayButton,
+      toolbarInert: find('.toolbar').inert, warning: find('#sound-loading-warning').checkVisibility(),
+    };
+
+    const dates = [...document.querySelectorAll('.day')];
+    const today = dates.indexOf(todayButton);
+    const first = dates[today - 4];
+    const second = dates[today - 1];
+    const trailing = dates.slice(today - 6, today + 1);
+    const positions = () => trailing.map((day) => day.getBoundingClientRect().top);
+    const baseline = positions();
+    const firstSave = await save(first, 20, clip);
     await until(() => window.decodedClips === 1, 'First clip did not decode');
     const beforeResume = window.playedSounds.length;
     window.finishAudioResume();
@@ -1097,11 +1126,6 @@ test('clips preload once, new logs animate with audible playback, and deleting t
     await frame();
     const firstSettled = first.getBoundingClientRect().top;
 
-    for (const [path, finish] of window.clipReady) {
-      if (path !== clip) finish();
-    }
-    await until(() => window.downloadedClips.length === 16, 'Clips did not finish preloading');
-    await frame();
     const secondSave = await save(second, 30, clip);
     await until(() => window.playedSounds.length === 2, 'Cached clip did not play again');
     window.audioTime += 1.5;
@@ -1114,19 +1138,24 @@ test('clips preload once, new logs animate with audible playback, and deleting t
     window.advanceDayTrack(440);
     await frame();
     return {
-      baseline, startupAudioContexts, firstSave, beforeResume, beforeDownload, beforeOutput, beforeRing,
+      initial, partial, ready, baseline, startupAudioContexts, firstSave, beforeResume, beforeOutput, beforeRing,
       early, heldTop, firstSettled, secondSave, secondRing, afterDeleteRing,
       afterDelete: positions(), requests: window.clipRequests, manifestRequests: window.manifestRequests,
       played: window.playedSounds,
     };
   });
 
+  assert.deepEqual(result.initial, {
+    visible: true, label: '0 of 16 sounds downloaded', value: 0, max: 16,
+    timelineInert: true, toolbarInert: true, dayFocused: false,
+  });
+  assert.deepEqual(result.partial, { visible: true, label: '1 of 16 sounds downloaded' });
+  assert.deepEqual(result.ready, { progress: 16, dayFocused: true, toolbarInert: false, warning: false });
   assert.equal(result.firstSave, 'Walking\n20 min');
   assert.equal(result.secondSave, 'Walking\n30 min');
   assert.equal(result.startupAudioContexts, 0);
-  assert.equal(result.beforeDownload, result.baseline[2]);
   assert.equal(result.beforeResume, 0);
-  assert.equal(result.beforeOutput, result.beforeDownload);
+  assert.equal(result.beforeOutput, result.baseline[2]);
   assert.ok(result.firstSettled < result.early.top && result.early.top < result.beforeOutput);
   assert.ok(result.early.ring > result.beforeRing + 50, JSON.stringify(result.early));
   assert.equal(result.early.top, result.heldTop);
@@ -1158,6 +1187,26 @@ test('clips preload once, new logs animate with audible playback, and deleting t
   });
   assert.deepEqual(reloaded.logs, ['Walking\n10 min', null, null]);
   assert.deepEqual(reloaded.trailing, result.afterDelete);
+});
+
+test('a failed sound download releases the loading screen and leaves the timeline usable', async (t) => {
+  const page = await openDayTrack(t, () => {
+    const fetchAsset = window.fetch;
+    window.fetch = (path, options) => path === '/submitsounds/2.mp3'
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : fetchAsset(path, options);
+  });
+  await page.setViewport(390, 844);
+  await settle(page);
+  const state = await page.evaluate(() => {
+    document.querySelector('[aria-current="date"]').click();
+    return {
+      loading: document.querySelector('#sound-loading').checkVisibility(),
+      drawer: document.querySelector('#day-drawer').checkVisibility(),
+      warning: document.querySelector('#sound-loading-warning').innerText,
+    };
+  });
+  assert.deepEqual(state, { loading: false, drawer: true, warning: 'Some save sounds couldn’t load.' });
 });
 test('swiping reveals the glow continuing at the same speed beyond either end of its route', async (t) => {
   const page = await openDayTrack(t, controlTimelineEffects);

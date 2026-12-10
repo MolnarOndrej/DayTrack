@@ -32,14 +32,23 @@
     </symbol>
   </svg>
 
-  <header class="toolbar">
+  <div id="sound-loading" class="sound-loading">
+    <div class="sound-loading-content">
+      <h1>Loading save sounds</h1>
+      <progress id="sound-progress" aria-label="Save sound downloads"></progress>
+      <p id="sound-progress-label" role="status">Getting the sound list…</p>
+    </div>
+  </div>
+  <p id="sound-loading-warning" class="sound-loading-warning" role="status" hidden></p>
+
+  <header class="toolbar" inert>
     <button type="button" id="back-today" class="today-button" hidden>Today</button>
     <button type="button" id="manage" class="icon-button manage-button" aria-label="Manage activities" title="Manage activities" disabled>
       <svg class="icon" aria-hidden="true"><use href="#icon-activities"></use></svg>
     </button>
   </header>
 
-  <main>
+  <main inert>
     <div class="journal-error" id="journal-error" hidden>
       <p class="form-error" role="alert">Could not load your saved journal.</p>
       <button type="button" class="text-button" id="retry-journal">Retry</button>

@@ -442,6 +442,25 @@ byId('retry-journal').addEventListener('click', async () => {
   await refreshJournal();
   if (journal) manage.focus({ preventScroll: true });
 });
+
+async function loadSaveSounds() {
+  const progress = byId('sound-progress');
+  const label = byId('sound-progress-label');
+  const { downloaded, total } = await preloadSubmitSounds((complete, count) => {
+    progress.max = count;
+    progress.value = complete;
+    label.textContent = `${complete} of ${count} sounds downloaded`;
+  });
+  if (!downloaded || downloaded < total) {
+    const warning = byId('sound-loading-warning');
+    warning.textContent = downloaded ? 'Some save sounds couldn’t load.' : 'Save sounds couldn’t load.';
+    warning.hidden = false;
+  }
+  byId('sound-loading').hidden = true;
+  manage.closest('header').inert = false;
+  stage.closest('main').inert = false;
+}
+
 journalStore.subscribe(refreshJournal);
 void refreshJournal();
-void preloadSubmitSounds();
+void loadSaveSounds();
